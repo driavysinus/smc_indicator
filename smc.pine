@@ -55,11 +55,12 @@ f_in_zone(float price, float top, float bot) =>
     price <= top and price >= bot
 
 f_body_engulf_bull(int i1) =>
-    // свеча [0] поглощает тело медвежьей свечи [i1]
-    close > open[i1] and close > high[i1]
+    // текущая свеча [0] полностью поглощает тело медвежьей свечи [i1]
+    close[i1] < open[i1] and close > open[i1] and open < close[i1]
 
 f_body_engulf_bear(int i1) =>
-    close < open[i1] and close < low[i1]
+    // текущая свеча [0] полностью поглощает тело бычьей свечи [i1]
+    close[i1] > open[i1] and close < open[i1] and open > close[i1]
 
 // ── Zone lifecycle helpers (used by MODULE 06 — Zone Manager) ───────
 f_zone_delete(Zone z) =>
@@ -370,13 +371,11 @@ if array.size(fvgs) > 0
 
 GRP_OB = "Order Block"
 ob_show          = input.bool(true,  "Show Order Blocks", group=GRP_OB)
-ob_bull_color    = input.color(#2196F3, "Bull", inline="ob1", group=GRP_OB)
-ob_bear_color    = input.color(#F44336, "Bear", inline="ob1", group=GRP_OB)
+ob_color         = input.color(#2196F3, "Order Block Color", group=GRP_OB)
 ob_transparency  = input.int(80, "Transparency", minval=0, maxval=100, group=GRP_OB)
 ob_show_50pct    = input.bool(true,  "Show 50% Level", group=GRP_OB)
 ob_require_fvg   = input.bool(false, "Require FVG Confirmation", group=GRP_OB, tooltip="После OB должен быть FVG того же направления")
 ob_require_bos   = input.bool(false, "Require BOS Confirmation", group=GRP_OB)
-ob_lookback      = input.int(20, "Lookback (bars)", minval=3, maxval=100, group=GRP_OB)
 ob_sweep_window  = input.int(10, "Sweep Window (bars)", minval=1, maxval=50, group=GRP_OB, tooltip="Сколько баров назад смотреть на снятие ликвидности")
 ob_max_boxes     = input.int(10, "Max OB Boxes", minval=1, maxval=50, group=GRP_OB)
 ob_hide_broken   = input.bool(true,  "Hide Broken OBs", group=GRP_OB)
@@ -410,44 +409,38 @@ f_ob_make(string side, int cand_offset) =>
     float top_ = high[cand_offset]
     float bot_ = low[cand_offset]
     int sbar = bar_index - cand_offset
-    color c = side == "bull" ? ob_bull_color : ob_bear_color
+    color c = ob_color
     box bx = box.new(sbar, top_, bar_index, bot_, xloc=xloc.bar_index, bgcolor=color.new(c, ob_transparency), border_color=color.new(c, math.max(0, ob_transparency - 20)), border_width=1)
     line mid_ = ob_show_50pct ? line.new(sbar, f_mid(top_, bot_), bar_index, f_mid(top_, bot_), xloc=xloc.bar_index, color=color.new(c, 20), style=line.style_dashed, width=1) : na
     label lb = label.new(sbar, side == "bull" ? bot_ : top_, side == "bull" ? "OB↑" : "OB↓", xloc=xloc.bar_index, style=side == "bull" ? label.style_label_up : label.style_label_down, color=color.new(c, 30), textcolor=color.white, size=size.tiny)
     Zone.new(f_new_id(), "OB", side, top_, bot_, sbar, bar_index, "active", bx, mid_, lb)
 
 // ── Detection ───────────────────────────────────────────────────────
-// Bull OB: недавний SSL sweep + текущее закрытие пробивает high медвежьей свечи
-if ob_show and not na(ms_last_ssl_bar) and (bar_index - ms_last_ssl_bar) <= ob_sweep_window
-    for k = 1 to ob_lookback
-        if k >= bar_index
-            break
-        if close[k] < open[k] and close > high[k]
-            int cand_bar = bar_index - k
-            if na(ob_last_bull_bar) or ob_last_bull_bar != cand_bar
-                bool ok_fvg = not ob_require_fvg or f_ob_has_bull_fvg_after(cand_bar)
-                bool ok_bos = not ob_require_bos or (ms_last_bos_dir == "up" and not na(ms_last_bos_bar) and ms_last_bos_bar >= cand_bar)
-                if ok_fvg and ok_bos
-                    Zone z = f_ob_make("bull", k)
-                    f_zone_push(obs, z, ob_max_boxes)
-                    ob_last_bull_bar := cand_bar
-            break
+// Bull OB: недавний SSL sweep + текущая свеча ПОЛНОСТЬЮ поглощает тело
+//          предыдущей медвежьей свечи (OB-кандидат = бар [1])
+if ob_show and bar_index > 1 and not na(ms_last_ssl_bar) and (bar_index - ms_last_ssl_bar) <= ob_sweep_window
+    if f_body_engulf_bull(1)
+        int cand_bar = bar_index - 1
+        if na(ob_last_bull_bar) or ob_last_bull_bar != cand_bar
+            bool ok_fvg = not ob_require_fvg or f_ob_has_bull_fvg_after(cand_bar)
+            bool ok_bos = not ob_require_bos or (ms_last_bos_dir == "up" and not na(ms_last_bos_bar) and ms_last_bos_bar >= cand_bar)
+            if ok_fvg and ok_bos
+                Zone z = f_ob_make("bull", 1)
+                f_zone_push(obs, z, ob_max_boxes)
+                ob_last_bull_bar := cand_bar
 
-// Bear OB: недавний BSL sweep + закрытие ниже low бычьей свечи
-if ob_show and not na(ms_last_bsl_bar) and (bar_index - ms_last_bsl_bar) <= ob_sweep_window
-    for k = 1 to ob_lookback
-        if k >= bar_index
-            break
-        if close[k] > open[k] and close < low[k]
-            int cand_bar = bar_index - k
-            if na(ob_last_bear_bar) or ob_last_bear_bar != cand_bar
-                bool ok_fvg = not ob_require_fvg or f_ob_has_bear_fvg_after(cand_bar)
-                bool ok_bos = not ob_require_bos or (ms_last_bos_dir == "down" and not na(ms_last_bos_bar) and ms_last_bos_bar >= cand_bar)
-                if ok_fvg and ok_bos
-                    Zone z = f_ob_make("bear", k)
-                    f_zone_push(obs, z, ob_max_boxes)
-                    ob_last_bear_bar := cand_bar
-            break
+// Bear OB: недавний BSL sweep + текущая свеча ПОЛНОСТЬЮ поглощает тело
+//          предыдущей бычьей свечи (OB-кандидат = бар [1])
+if ob_show and bar_index > 1 and not na(ms_last_bsl_bar) and (bar_index - ms_last_bsl_bar) <= ob_sweep_window
+    if f_body_engulf_bear(1)
+        int cand_bar = bar_index - 1
+        if na(ob_last_bear_bar) or ob_last_bear_bar != cand_bar
+            bool ok_fvg = not ob_require_fvg or f_ob_has_bear_fvg_after(cand_bar)
+            bool ok_bos = not ob_require_bos or (ms_last_bos_dir == "down" and not na(ms_last_bos_bar) and ms_last_bos_bar >= cand_bar)
+            if ok_fvg and ok_bos
+                Zone z = f_ob_make("bear", 1)
+                f_zone_push(obs, z, ob_max_boxes)
+                ob_last_bear_bar := cand_bar
 
 // ── Lifecycle: tested / broken ─────────────────────────────────────
 if array.size(obs) > 0
@@ -496,7 +489,7 @@ if array.size(obs) > 0
 // ════════════════════════════════════════════════════════════════════
 
 GRP_BRK = "Breaker Block"
-brk_show         = input.bool(true,  "Show Breaker Blocks", group=GRP_BRK)
+brk_show         = input.bool(false,  "Show Breaker Blocks", group=GRP_BRK)
 brk_bull_color   = input.color(#00BCD4, "Bull", inline="brk1", group=GRP_BRK)
 brk_bear_color   = input.color(#9C27B0, "Bear", inline="brk1", group=GRP_BRK)
 brk_transparency = input.int(75, "Transparency", minval=0, maxval=100, group=GRP_BRK)
